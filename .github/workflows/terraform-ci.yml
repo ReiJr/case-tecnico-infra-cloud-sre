@@ -1,0 +1,155 @@
+name: Terraform CI/CD (Validacao Offline + OIDC Deploy)
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Validacao 100% offline (zero credenciais AWS, zero criacao de recursos)
+  # ---------------------------------------------------------------------------
+  validate-and-test:
+    name: Format, Validate, Unit Tests & Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive -diff terraform/
+
+      - name: Terraform Init & Validate (Module + Environments)
+        run: |
+          for dir in \
+            terraform/modules/ecs-service-standard \
+            terraform/environments/dev \
+            terraform/environments/prod; do
+            echo "=== Validating $dir ==="
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
+      - name: Terraform Unit Tests (Offline com mock_provider)
+        working-directory: terraform/modules/ecs-service-standard
+        run: terraform test -verbose
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.53.0
+
+      - name: Run TFLint
+        working-directory: terraform
+        run: |
+          tflint --init --config="$(pwd)/.tflint.hcl"
+          tflint --recursive --config="$(pwd)/.tflint.hcl"
+
+      - name: Security & Misconfiguration Scan (Trivy IaC)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  # ---------------------------------------------------------------------------
+  # 2. Terraform Plan em PR via AWS OIDC (sem chaves IAM estaticas)
+  #    Executa apenas quando AWS_OIDC_ROLE_ARN e TF_STATE_BUCKET estao definidos
+  # ---------------------------------------------------------------------------
+  plan:
+    name: Terraform Plan (${{ matrix.environment }})
+    needs: validate-and-test
+    if: github.event_name == 'pull_request' && vars.AWS_OIDC_ROLE_ARN != '' && vars.TF_STATE_BUCKET != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, prod]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: sa-east-1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Init & Plan
+        id: plan
+        working-directory: terraform/environments/${{ matrix.environment }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=ecs/billing-api/${{ matrix.environment }}/terraform.tfstate" \
+            -backend-config="region=sa-east-1" \
+            -backend-config="encrypt=true"
+          terraform plan -no-color -input=false -out=tfplan
+
+  # ---------------------------------------------------------------------------
+  # 3. Apply controlado em producao (merge na main + aprovacao manual no Environment)
+  # ---------------------------------------------------------------------------
+  apply-prod:
+    name: Terraform Apply (prod - aprovacao obrigatoria)
+    needs: validate-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_OIDC_ROLE_ARN != '' && vars.TF_STATE_BUCKET != ''
+    runs-on: ubuntu-latest
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: sa-east-1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Init & Apply
+        working-directory: terraform/environments/prod
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=ecs/billing-api/prod/terraform.tfstate" \
+            -backend-config="region=sa-east-1" \
+            -backend-config="encrypt=true"
+          terraform apply -auto-approve -input=false
