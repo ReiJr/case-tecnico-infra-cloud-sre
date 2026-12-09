@@ -1,5 +1,7 @@
 # Case Técnico — Assumir uma Infraestrutura AWS em Produção (Infra Cloud / SRE Sênior)
 
+[![Terraform CI/CD (Offline Validation + OIDC)](https://github.com/ReiJr/case-tecnico-infra-cloud-sre/actions/workflows/terraform-ci.yml/badge.svg)](https://github.com/ReiJr/case-tecnico-infra-cloud-sre/actions/workflows/terraform-ci.yml)
+
 **Candidato:** Reinaldo Inacio ([github.com/ReiJr](https://github.com/ReiJr))  
 **Contexto:** Triskin — Engenharia de Plataforma (`sa-east-1`, múltiplos produtos SaaS em `dev`, `test` e `prod`)
 

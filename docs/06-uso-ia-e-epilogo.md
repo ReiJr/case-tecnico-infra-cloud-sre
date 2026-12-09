@@ -35,10 +35,20 @@ Durante o desenho da solução, decisões típicas de respostas genéricas foram
    - Substituído `data "aws_iam_policy_document"` e `data "aws_region"` por `jsonencode(...)` e `var.aws_region` para garantir determinismo total em testes offline com `mock_provider "aws" {}`.
    - Implementados guardrails multi-variável via `lifecycle { precondition }` (compatível com Terraform `>= 1.7`, sem depender de validações cross-variable exclusivas do Terraform `>= 1.9`).
    - Evitado indexar `[0]` em `load_balancer` nos asserts de teste (já que `load_balancer` é um `TypeSet` no provider AWS, usando `length(...) == 1`).
+4. **Corrigido no CI/CD após execução real (supply chain / versionamento):**
+   - A sugestão inicial da IA referenciava `aquasecurity/trivy-action@0.28.0`, que falhou na resolução do GitHub Actions porque a Aqua removeu tags antigas sem prefixo `v` após incidente de supply chain. A falha foi capturada na primeira execução do workflow e corrigida para `aquasecurity/trivy-action@v0.36.0` (commit `758cd87`).
+5. **Corrigido na renderização da documentação:**
+   - Diagrama de roadmap inicialmente gerado em formato Mermaid `gantt` falhou no previewer local; substituído por `flowchart LR` com `subgraph`s e removidas tags HTML (`<br/>`) dos rótulos Mermaid para máxima portabilidade.
 
-### 2.3 Transparência sobre a verificação do código
-- **Revisão estática manual realizada:** Conferência completa de sintaxe HCL, alinhamento `terraform fmt`, tipos de blocos do provider `hashicorp/aws ~> 5.40`, ausência de wildcards IAM, hardening de container (`readonlyRootFilesystem = true`, `privileged = false`, `assign_public_ip = false`) e sintaxe YAML do GitHub Actions.
-- **Ambiente local de preparação:** No ambiente Windows onde esta entrega foi redigida, o binário do `terraform` não estava instalado localmente; por isso o workflow [`.github/workflows/terraform-ci.yml`](../.github/workflows/terraform-ci.yml) foi desenhado para executar automaticamente toda a suíte offline (`fmt`, `validate`, `terraform test`, `tflint` e `trivy`) em qualquer push/PR no GitHub ou localmente via CLI/Docker, conforme documentado em [05-melhoria-pratica.md](05-melhoria-pratica.md#4-como-verificar-o-exemplo-sem-criar-recursos-na-aws).
+### 2.3 Verificação executada em pipeline real (100% offline, sem AWS)
+- **Execução validada no GitHub Actions:** O workflow [`.github/workflows/terraform-ci.yml`](../.github/workflows/terraform-ci.yml) foi executado no repositório ([GitHub Actions](https://github.com/ReiJr/case-tecnico-infra-cloud-sre/actions/workflows/terraform-ci.yml)) e concluiu com **sucesso** (`Format, Validate, Unit Tests & Security Scan` em ~39s), comprovando sem credenciais AWS:
+  - `terraform fmt -check -recursive -diff terraform/`
+  - `terraform init -backend=false` + `terraform validate` no módulo e nos ambientes `dev` e `prod`
+  - **7 testes unitários nativos** (`terraform test -verbose` com `mock_provider "aws" {}`)
+  - `tflint --recursive` (ruleset `terraform` + `aws`)
+  - `aquasecurity/trivy-action@v0.36.0` (`HIGH,CRITICAL`, zero achados bloqueantes)
+  - Jobs `plan` e `apply-prod` corretamente ignorados na ausência de variáveis OIDC/state remoto.
+- **Reprodução local:** Todos os passos podem ser reexecutados localmente via CLI ou Docker conforme documentado em [05-melhoria-pratica.md](05-melhoria-pratica.md#4-como-verificar-o-exemplo-sem-criar-recursos-na-aws).
 
 ---
 
